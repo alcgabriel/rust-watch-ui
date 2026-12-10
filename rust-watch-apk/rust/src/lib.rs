@@ -1,4 +1,4 @@
-use jni::objects::{JByteBuffer, JClass};
+use jni::objects::{JByteBuffer, JClass, JIntArray};
 use jni::sys::jint;
 use jni::JNIEnv;
 use std::io::Cursor;
@@ -197,6 +197,81 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_onSwipe(
     next
 }
 
+fn draw_hr_graph(pixmap: &mut Pixmap, w: f32, h: f32, pts: &[i32]) {
+    let gx0 = w * 0.14;
+    let gx1 = w * 0.86;
+    let gy0 = h * 0.44;
+    let gy1 = h * 0.63;
+
+    // Subtle baseline
+    let mut base_pb = PathBuilder::new();
+    base_pb.move_to(gx0, gy1);
+    base_pb.line_to(gx1, gy1);
+    if let Some(base_path) = base_pb.finish() {
+        let mut gp = Paint::default();
+        gp.set_color(Color::from_rgba8(55, 55, 55, 255));
+        pixmap.stroke_path(
+            &base_path,
+            &gp,
+            &Stroke { width: 1.5, ..Stroke::default() },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    if pts.is_empty() {
+        return;
+    }
+
+    let min_v = (*pts.iter().min().unwrap_or(&60) - 5).max(30) as f32;
+    let max_v = (*pts.iter().max().unwrap_or(&120) + 5).max(min_v as i32 + 10) as f32;
+    let span = (max_v - min_v).max(1.0);
+    let gw = gx1 - gx0;
+    let gh = gy1 - gy0;
+
+    let mut pb = PathBuilder::new();
+    let mut coords = Vec::with_capacity(pts.len());
+    for (i, &bpm) in pts.iter().enumerate() {
+        let x = if pts.len() == 1 {
+            (gx0 + gx1) * 0.5
+        } else {
+            gx0 + (i as f32 / (pts.len() - 1) as f32) * gw
+        };
+        let norm = ((bpm as f32 - min_v) / span).clamp(0.0, 1.0);
+        let y = gy1 - norm * gh;
+        coords.push((x, y));
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+
+    if pts.len() >= 2 {
+        if let Some(path) = pb.finish() {
+            let mut lp = Paint::default();
+            lp.set_color(Color::from_rgba8(229, 57, 53, 255));
+            lp.anti_alias = true;
+            pixmap.stroke_path(
+                &path,
+                &lp,
+                &Stroke {
+                    width: 3.0,
+                    line_cap: LineCap::Round,
+                    ..Stroke::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    let dot_col = Color::from_rgba8(255, 138, 101, 255);
+    for (x, y) in coords {
+        draw_circle(pixmap, x, y, 3.5, dot_col);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     env: JNIEnv,
@@ -212,6 +287,8 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     recording: jint,
     elapsed_sec: jint,
     log_count: jint,
+    hr_history: JIntArray,
+    hr_history_len: jint,
 ) {
     let Ok(addr) = env.get_direct_buffer_address(&buffer) else {
         return;
@@ -233,12 +310,19 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
         let mut pix = Pixmap::new(w, h).unwrap();
         pix.fill(Color::BLACK);
 
+        let n = hr_history_len.clamp(0, 30) as usize;
+        let mut pts = vec![0i32; n];
+        if n > 0 {
+            let _ = env.get_int_array_region(&hr_history, 0, &mut pts);
+        }
+        draw_hr_graph(&mut pix, w as f32, h as f32, &pts);
+
         // Button pill at bottom
         if let Some(rect) = Rect::from_xywh(
             (w as f32) * 0.25,
-            (h as f32) * 0.67,
+            (h as f32) * 0.72,
             (w as f32) * 0.50,
-            (h as f32) * 0.16,
+            (h as f32) * 0.15,
         ) {
             let mut p = Paint::default();
             p.set_color(if recording != 0 {
@@ -252,27 +336,27 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
         buf.copy_from_slice(pix.data());
 
         let time_str = format!("{:02}:{:02}", hour.clamp(0, 23), minute.clamp(0, 59));
-        draw_text(buf, width, height, &time_str, width / 2, height / 6, 4, 0x88, 0x88, 0x88);
+        draw_text(buf, width, height, &time_str, width / 2, height / 10, 3, 0x88, 0x88, 0x88);
 
         let hr_str = if heart_rate > 0 {
             format!("{} BPM", heart_rate)
         } else {
             "-- BPM".to_string()
         };
-        draw_text(buf, width, height, &hr_str, width / 2, (height * 2) / 5 - 12, 6, 0xE5, 0x39, 0x35);
+        draw_text(buf, width, height, &hr_str, width / 2, height / 5 + 8, 5, 0xE5, 0x39, 0x35);
 
         if recording != 0 {
             let mins = elapsed_sec.max(0) / 60;
             let secs = elapsed_sec.max(0) % 60;
             let rec_str = format!("REC {:02}:{:02} {}L", mins, secs, log_count.max(0));
-            draw_text(buf, width, height, &rec_str, width / 2, (height * 11) / 20, 3, 0x80, 0xCB, 0xC4);
+            draw_text(buf, width, height, &rec_str, width / 2, (height * 65) / 100, 2, 0x80, 0xCB, 0xC4);
         } else if battery >= 0 {
             let bat_str = format!("BAT {}%", battery.min(100));
-            draw_text(buf, width, height, &bat_str, width / 2, (height * 11) / 20, 3, 0x80, 0xCB, 0xC4);
+            draw_text(buf, width, height, &bat_str, width / 2, (height * 65) / 100, 2, 0x80, 0xCB, 0xC4);
         }
 
         let btn_label = if recording != 0 { "STOP" } else { "REC" };
-        draw_text(buf, width, height, btn_label, width / 2, (height * 72) / 100, 4, 0xFF, 0xFF, 0xFF);
+        draw_text(buf, width, height, btn_label, width / 2, (height * 77) / 100, 4, 0xFF, 0xFF, 0xFF);
         return;
     }
 

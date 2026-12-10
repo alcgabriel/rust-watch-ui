@@ -29,7 +29,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
     private static native void renderFrame(
             ByteBuffer buffer, int width, int height,
             int hour, int minute, int second, int battery,
-            int heartRate, int recording, int elapsedSec, int logCount);
+            int heartRate, int recording, int elapsedSec, int logCount,
+            int[] hrHistory, int hrHistoryLen);
 
     private static native int onSwipe(int dir);
 
@@ -177,7 +178,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
                 bpm,
                 rec ? 1 : 0,
                 elapsed,
-                MonitorService.sampleCount
+                MonitorService.sampleCount,
+                MonitorService.history,
+                MonitorService.historyCount
         );
         buffer.rewind();
         bitmap.copyPixelsFromBuffer(buffer);
