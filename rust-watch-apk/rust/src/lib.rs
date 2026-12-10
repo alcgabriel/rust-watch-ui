@@ -2,11 +2,11 @@ use jni::objects::{JByteBuffer, JClass};
 use jni::sys::jint;
 use jni::JNIEnv;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
-static MODE: AtomicU32 = AtomicU32::new(0);
+static PAGE: AtomicI32 = AtomicI32::new(0);
 static BG_CACHE: OnceLock<Mutex<Option<(u32, u32, Pixmap)>>> = OnceLock::new();
 
 const DIAL_PNG: &[u8] = include_bytes!("../assets/waves_bg.png");
@@ -136,8 +136,13 @@ fn glyph(ch: char) -> [u8; 7] {
         '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
         '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
         'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         _ => [0; 7],
     }
@@ -176,13 +181,15 @@ fn draw_text(buf: &mut [u8], w: i32, h: i32, text: &str, cx: i32, y0: i32, scale
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustwatch_MainActivity_onTap(
+pub extern "system" fn Java_com_example_rustwatch_MainActivity_onSwipe(
     _env: JNIEnv,
     _cls: JClass,
-    _x: jint,
-    _y: jint,
-) {
-    MODE.fetch_add(1, Ordering::Relaxed);
+    dir: jint,
+) -> jint {
+    let cur = PAGE.load(Ordering::Relaxed);
+    let next = (cur + if dir >= 0 { 1 } else { -1 }).rem_euclid(2);
+    PAGE.store(next, Ordering::Relaxed);
+    next
 }
 
 #[no_mangle]
@@ -196,6 +203,7 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     minute: jint,
     second: jint,
     battery: jint,
+    heart_rate: jint,
 ) {
     let Ok(addr) = env.get_direct_buffer_address(&buffer) else {
         return;
@@ -209,8 +217,8 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     }
     let buf = unsafe { std::slice::from_raw_parts_mut(addr, len) };
 
-    let mode = MODE.load(Ordering::Relaxed) % 2;
-    if mode == 1 {
+    let page = PAGE.load(Ordering::Relaxed).rem_euclid(2);
+    if page == 1 {
         for px in buf.chunks_exact_mut(4) {
             px[0] = 0;
             px[1] = 0;
@@ -218,12 +226,18 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
             px[3] = 0xFF;
         }
         let time_str = format!("{:02}:{:02}", hour.clamp(0, 23), minute.clamp(0, 59));
-        draw_text(buf, width, height, &time_str, width / 2, height / 2 - 28, 8, 0xFF, 0xFF, 0xFF);
-        let sec_str = format!(":{:02}", second.clamp(0, 59));
-        draw_text(buf, width, height, &sec_str, width / 2, (height * 2) / 3, 4, 0x88, 0x88, 0x88);
+        draw_text(buf, width, height, &time_str, width / 2, height / 4 - 18, 5, 0x88, 0x88, 0x88);
+
+        let hr_str = if heart_rate > 0 {
+            format!("{} BPM", heart_rate)
+        } else {
+            "-- BPM".to_string()
+        };
+        draw_text(buf, width, height, &hr_str, width / 2, height / 2 - 20, 6, 0xE5, 0x39, 0x35);
+
         if battery >= 0 {
             let bat_str = format!("BAT {}%", battery.min(100));
-            draw_text(buf, width, height, &bat_str, width / 2, (height * 4) / 5 + 6, 3, 0xFF, 0x8A, 0x65);
+            draw_text(buf, width, height, &bat_str, width / 2, (height * 3) / 4 + 4, 3, 0x80, 0xCB, 0xC4);
         }
         return;
     }

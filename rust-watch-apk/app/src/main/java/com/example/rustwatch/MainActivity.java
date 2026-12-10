@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,7 +19,7 @@ import android.view.SurfaceView;
 import java.nio.ByteBuffer;
 import java.util.Calendar;
 
-public class MainActivity extends Activity implements SurfaceHolder.Callback {
+public class MainActivity extends Activity implements SurfaceHolder.Callback, SensorEventListener {
 
     static {
         System.loadLibrary("rust_watch");
@@ -23,9 +27,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private static native void renderFrame(
             ByteBuffer buffer, int width, int height,
-            int hour, int minute, int second, int battery);
+            int hour, int minute, int second, int battery, int heartRate);
 
-    private static native void onTap(int x, int y);
+    private static native int onSwipe(int dir);
 
     private SurfaceView surfaceView;
     private SurfaceHolder holder;
@@ -34,6 +38,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private int width = 360;
     private int height = 360;
     private boolean running = false;
+
+    private SensorManager sensorManager;
+    private Sensor hrSensor;
+    private int heartRate = -1;
+    private int currentPage = 0;
+    private float downX = 0f;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable frameLoop = new Runnable() {
@@ -48,25 +58,60 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sensorManager != null) {
+            hrSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE);
+        }
+
         surfaceView = new SurfaceView(this) {
             @Override
             public boolean onTouchEvent(MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    downX = event.getX();
+                    return true;
+                }
                 if (event.getAction() == MotionEvent.ACTION_UP) {
-                    onTap((int) event.getX(), (int) event.getY());
+                    float dx = event.getX() - downX;
+                    int dir = Math.abs(dx) > 50 ? (dx < 0 ? 1 : -1) : 1;
+                    currentPage = onSwipe(dir);
+                    updateHrSensor();
                     drawOnce();
                     return true;
                 }
-                return event.getAction() == MotionEvent.ACTION_DOWN || super.onTouchEvent(event);
+                return super.onTouchEvent(event);
             }
         };
         surfaceView.getHolder().addCallback(this);
         setContentView(surfaceView);
     }
 
+    private void updateHrSensor() {
+        if (sensorManager == null || hrSensor == null) return;
+        if (running && currentPage == 1) {
+            sensorManager.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_NORMAL);
+        } else {
+            sensorManager.unregisterListener(this);
+            heartRate = -1;
+        }
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event.sensor.getType() == Sensor.TYPE_HEART_RATE && event.values.length > 0) {
+            heartRate = Math.round(event.values[0]);
+            drawOnce();
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         this.holder = holder;
         running = true;
+        updateHrSensor();
         handler.post(frameLoop);
     }
 
@@ -83,6 +128,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         running = false;
+        updateHrSensor();
         handler.removeCallbacks(frameLoop);
         if (bitmap != null) {
             bitmap.recycle();
@@ -103,7 +149,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 cal.get(Calendar.HOUR_OF_DAY),
                 cal.get(Calendar.MINUTE),
                 cal.get(Calendar.SECOND),
-                bat
+                bat,
+                heartRate
         );
         buffer.rewind();
         bitmap.copyPixelsFromBuffer(buffer);
