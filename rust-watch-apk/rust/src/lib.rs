@@ -9,7 +9,7 @@ use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke,
 static MODE: AtomicU32 = AtomicU32::new(0);
 static BG_CACHE: OnceLock<Mutex<Option<(u32, u32, Pixmap)>>> = OnceLock::new();
 
-const HXH_PNG: &[u8] = include_bytes!("../assets/hxh_bg.png");
+const DIAL_PNG: &[u8] = include_bytes!("../assets/waves_bg.png");
 
 fn get_or_scale_bg(width: u32, height: u32) -> Option<Pixmap> {
     let lock = BG_CACHE.get_or_init(|| Mutex::new(None));
@@ -20,7 +20,7 @@ fn get_or_scale_bg(width: u32, height: u32) -> Option<Pixmap> {
         }
     }
 
-    let decoder = png::Decoder::new(Cursor::new(HXH_PNG));
+    let decoder = png::Decoder::new(Cursor::new(DIAL_PNG));
     let mut reader = decoder.read_info().ok()?;
     let mut raw = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut raw).ok()?;
@@ -244,15 +244,15 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     let min = minute.clamp(0, 59) as f32 + sec / 60.0;
     let hr = (hour % 12) as f32 + min / 60.0;
 
-    let hand_dark = Color::from_rgba8(24, 24, 24, 255);
-    let hand_red = Color::from_rgba8(200, 30, 30, 255);
+    let hand_dark = Color::from_rgba8(18, 18, 18, 255);
+    let hand_red = Color::from_rgba8(229, 57, 53, 255);
 
-    draw_hand(&mut pixmap, cx, cy, hr * 30.0, radius * 0.48, 10.0, hand_dark, Some((14.0, Color::WHITE)));
-    draw_hand(&mut pixmap, cx, cy, min * 6.0, radius * 0.72, 7.0, hand_dark, Some((11.0, Color::WHITE)));
+    draw_hand(&mut pixmap, cx, cy, hr * 30.0, radius * 0.48, 10.0, Color::WHITE, Some((14.0, hand_dark)));
+    draw_hand(&mut pixmap, cx, cy, min * 6.0, radius * 0.72, 7.0, Color::WHITE, Some((11.0, hand_dark)));
     draw_hand(&mut pixmap, cx, cy, sec * 6.0, radius * 0.80, 3.5, hand_red, None);
 
-    draw_circle(&mut pixmap, cx, cy, 8.0, Color::WHITE);
-    draw_circle(&mut pixmap, cx, cy, 5.5, hand_dark);
+    draw_circle(&mut pixmap, cx, cy, 8.0, hand_dark);
+    draw_circle(&mut pixmap, cx, cy, 5.5, Color::WHITE);
 
     buf.copy_from_slice(pixmap.data());
 }
