@@ -36,9 +36,6 @@ public class MonitorService extends Service implements SensorEventListener {
     public static volatile int lastSteps = 0;
     public static volatile int sampleCount = 0;
     public static volatile long startTimeMs = 0L;
-    public static final int MAX_HISTORY = 30;
-    public static final int[] history = new int[MAX_HISTORY];
-    public static volatile int historyCount = 0;
 
     private SensorManager sensorManager;
     private Sensor hrSensor;
@@ -81,7 +78,6 @@ public class MonitorService extends Service implements SensorEventListener {
         if (!isRecording) {
             isRecording = true;
             sampleCount = 0;
-            historyCount = 0;
             lastBpm = -1;
             bestBpmInWindow = -1;
             startTimeMs = System.currentTimeMillis();
@@ -141,14 +137,6 @@ public class MonitorService extends Service implements SensorEventListener {
     }
 
     private void logSample(int bpm) {
-        if (bpm > 0) {
-            if (historyCount < MAX_HISTORY) {
-                history[historyCount++] = bpm;
-            } else {
-                System.arraycopy(history, 1, history, 0, MAX_HISTORY - 1);
-                history[MAX_HISTORY - 1] = bpm;
-            }
-        }
         BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
         int bat = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
 
