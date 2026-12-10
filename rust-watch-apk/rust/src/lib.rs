@@ -4,7 +4,7 @@ use jni::JNIEnv;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
+use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 
 static PAGE: AtomicI32 = AtomicI32::new(0);
 static BG_CACHE: OnceLock<Mutex<Option<(u32, u32, Pixmap)>>> = OnceLock::new();
@@ -139,10 +139,15 @@ fn glyph(ch: char) -> [u8; 7] {
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
         'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
         'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
         'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
         'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         _ => [0; 7],
     }
@@ -204,6 +209,9 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     second: jint,
     battery: jint,
     heart_rate: jint,
+    recording: jint,
+    elapsed_sec: jint,
+    log_count: jint,
 ) {
     let Ok(addr) = env.get_direct_buffer_address(&buffer) else {
         return;
@@ -217,33 +225,57 @@ pub extern "system" fn Java_com_example_rustwatch_MainActivity_renderFrame(
     }
     let buf = unsafe { std::slice::from_raw_parts_mut(addr, len) };
 
+    let w = width.max(1) as u32;
+    let h = height.max(1) as u32;
+
     let page = PAGE.load(Ordering::Relaxed).rem_euclid(2);
     if page == 1 {
-        for px in buf.chunks_exact_mut(4) {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-            px[3] = 0xFF;
+        let mut pix = Pixmap::new(w, h).unwrap();
+        pix.fill(Color::BLACK);
+
+        // Button pill at bottom
+        if let Some(rect) = Rect::from_xywh(
+            (w as f32) * 0.25,
+            (h as f32) * 0.67,
+            (w as f32) * 0.50,
+            (h as f32) * 0.16,
+        ) {
+            let mut p = Paint::default();
+            p.set_color(if recording != 0 {
+                Color::from_rgba8(60, 60, 60, 255)
+            } else {
+                Color::from_rgba8(210, 45, 45, 255)
+            });
+            pix.fill_rect(rect, &p, Transform::identity(), None);
         }
+
+        buf.copy_from_slice(pix.data());
+
         let time_str = format!("{:02}:{:02}", hour.clamp(0, 23), minute.clamp(0, 59));
-        draw_text(buf, width, height, &time_str, width / 2, height / 4 - 18, 5, 0x88, 0x88, 0x88);
+        draw_text(buf, width, height, &time_str, width / 2, height / 6, 4, 0x88, 0x88, 0x88);
 
         let hr_str = if heart_rate > 0 {
             format!("{} BPM", heart_rate)
         } else {
             "-- BPM".to_string()
         };
-        draw_text(buf, width, height, &hr_str, width / 2, height / 2 - 20, 6, 0xE5, 0x39, 0x35);
+        draw_text(buf, width, height, &hr_str, width / 2, (height * 2) / 5 - 12, 6, 0xE5, 0x39, 0x35);
 
-        if battery >= 0 {
+        if recording != 0 {
+            let mins = elapsed_sec.max(0) / 60;
+            let secs = elapsed_sec.max(0) % 60;
+            let rec_str = format!("REC {:02}:{:02} {}L", mins, secs, log_count.max(0));
+            draw_text(buf, width, height, &rec_str, width / 2, (height * 11) / 20, 3, 0x80, 0xCB, 0xC4);
+        } else if battery >= 0 {
             let bat_str = format!("BAT {}%", battery.min(100));
-            draw_text(buf, width, height, &bat_str, width / 2, (height * 3) / 4 + 4, 3, 0x80, 0xCB, 0xC4);
+            draw_text(buf, width, height, &bat_str, width / 2, (height * 11) / 20, 3, 0x80, 0xCB, 0xC4);
         }
+
+        let btn_label = if recording != 0 { "STOP" } else { "REC" };
+        draw_text(buf, width, height, btn_label, width / 2, (height * 72) / 100, 4, 0xFF, 0xFF, 0xFF);
         return;
     }
 
-    let w = width.max(1) as u32;
-    let h = height.max(1) as u32;
     let mut pixmap = get_or_scale_bg(w, h).unwrap_or_else(|| {
         let mut p = Pixmap::new(w, h).unwrap();
         p.fill(Color::BLACK);

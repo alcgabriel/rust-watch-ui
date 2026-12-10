@@ -1,6 +1,7 @@
 package com.example.rustwatch;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -27,7 +28,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
     private static native void renderFrame(
             ByteBuffer buffer, int width, int height,
-            int hour, int minute, int second, int battery, int heartRate);
+            int hour, int minute, int second, int battery,
+            int heartRate, int recording, int elapsedSec, int logCount);
 
     private static native int onSwipe(int dir);
 
@@ -41,7 +43,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
 
     private SensorManager sensorManager;
     private Sensor hrSensor;
-    private int heartRate = -1;
+    private int liveHeartRate = -1;
     private int currentPage = 0;
     private float downX = 0f;
 
@@ -72,11 +74,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
                 }
                 if (event.getAction() == MotionEvent.ACTION_UP) {
                     float dx = event.getX() - downX;
-                    int dir = Math.abs(dx) > 50 ? (dx < 0 ? 1 : -1) : 1;
-                    currentPage = onSwipe(dir);
-                    updateHrSensor();
-                    drawOnce();
-                    return true;
+                    if (Math.abs(dx) > 50) {
+                        currentPage = onSwipe(dx < 0 ? 1 : -1);
+                        updateHrSensor();
+                        drawOnce();
+                        return true;
+                    }
+                    if (currentPage == 1 && event.getY() > height * 0.62f) {
+                        toggleRecording();
+                        drawOnce();
+                        return true;
+                    }
                 }
                 return super.onTouchEvent(event);
             }
@@ -85,21 +93,33 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         setContentView(surfaceView);
     }
 
+    private void toggleRecording() {
+        Intent svc = new Intent(this, MonitorService.class);
+        if (MonitorService.isRecording) {
+            stopService(svc);
+        } else {
+            startForegroundService(svc);
+        }
+    }
+
     private void updateHrSensor() {
         if (sensorManager == null || hrSensor == null) return;
-        if (running && currentPage == 1) {
+        if (running && currentPage == 1 && !MonitorService.isRecording) {
             sensorManager.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_NORMAL);
         } else {
             sensorManager.unregisterListener(this);
-            heartRate = -1;
+            liveHeartRate = -1;
         }
     }
 
     @Override
     public void onSensorChanged(SensorEvent event) {
         if (event.sensor.getType() == Sensor.TYPE_HEART_RATE && event.values.length > 0) {
-            heartRate = Math.round(event.values[0]);
-            drawOnce();
+            int bpm = Math.round(event.values[0]);
+            if (bpm > 0) {
+                liveHeartRate = bpm;
+                drawOnce();
+            }
         }
     }
 
@@ -144,13 +164,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
         BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
         int bat = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
 
+        boolean rec = MonitorService.isRecording;
+        int bpm = rec ? MonitorService.lastBpm : liveHeartRate;
+        int elapsed = rec ? (int) ((System.currentTimeMillis() - MonitorService.startTimeMs) / 1000L) : 0;
+
         renderFrame(
                 buffer, width, height,
                 cal.get(Calendar.HOUR_OF_DAY),
                 cal.get(Calendar.MINUTE),
                 cal.get(Calendar.SECOND),
                 bat,
-                heartRate
+                bpm,
+                rec ? 1 : 0,
+                elapsed,
+                MonitorService.sampleCount
         );
         buffer.rewind();
         bitmap.copyPixelsFromBuffer(buffer);
